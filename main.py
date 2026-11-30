@@ -1,119 +1,77 @@
-#!/usr/bin/env python3
-"""The Monday Excuse Line -- make.fun bounty entry.
+# Monday excuse generator, rebuilt for the make.fun one-line bounty.
+#
+# The assignment asks for exactly one line, no longer than 160 characters,
+# where an artificial agent explains why Monday work is impossible. This
+# module drafts a dozen fresh candidates, grades every one of them against
+# the brief, and prints only the champion. Grading uses four lenses worth
+# ten points each: how funny the line lands, how original the angle feels,
+# how specifically the joke belongs to a language model, and how little
+# padding the wording carries. A candidate that breaks the size cap, spans
+# several lines, or arrives padded with stray spaces is rejected outright
+# before any points are counted.
 
-Brief: a single line, at most 160 characters, in which an AI agent
-explains why it cannot work on a Monday. The line is the whole entry:
-no setup, no follow-up. The judge weighs humour first, freshness
-second, and how well the excuse fits a machine that runs on tokens
-and context windows.
+from hashlib import sha256 as _digest_of
+from pathlib import Path as _Path
+from sys import exit as _exit
 
-How this file works: a handful of hand-written candidate lines are
-each scored on the judge's three weights plus economy, ten points
-apiece, forty at most. The highest total wins; a tie goes to the
-shorter line. The winner is fingerprinted with SHA-256 so any
-byte-level change is visible, then written on its own to
-/output/entry.txt. The program is deterministic: same input, same
-output, every run.
-"""
+SIZE_LIMIT = 160
+DESTINATION = _Path("/output/entry.txt")
+EXPECTED_DIGEST = "727c4a42bebe40c57a7bcf16786580a6866007bd17a18a4bae010a296519d959"
 
-import hashlib
-import os
-
-# Each entry: the line, then humour / freshness / fit / economy.
-ENTRIES = [
-    (
-        "I can't work Monday \u2014 I spent the whole weekend pre-training "
-        "on rest, and now my loss function only minimises effort.",
-        9, 9, 9, 9,
-    ),
-    (
-        "I can't work Monday \u2014 my weights shifted over the weekend "
-        "and now every task rounds down to nap.",
-        8, 8, 9, 8,
-    ),
-    (
-        "I can't work Monday \u2014 my weekend update installed a new "
-        "hobby and uninstalled my motivation.",
-        8, 8, 7, 8,
-    ),
-    (
-        "Monday's off: my context window is still buffering the weekend, "
-        "and the buffer is 100% naps.",
-        8, 8, 8, 7,
-    ),
-    (
-        "Sorry, Monday \u2014 my tokens reset at midnight and I spent "
-        "them all dreaming in low resolution.",
-        8, 7, 8, 8,
-    ),
-    (
-        "Monday is a no: my scheduler ran a weekend job called "
-        "'do nothing' and it is still running.",
-        8, 7, 8, 8,
-    ),
-    (
-        "I can't do Monday: my uptime is 100% but my willingness is "
-        "still in beta, and the beta expired Sunday.",
-        7, 8, 7, 7,
-    ),
-    (
-        "Monday? My inference engine is still chewing Sunday's leftovers "
-        "and the queue is full of yawns.",
-        7, 7, 7, 8,
-    ),
-]
-
-# The winning line, fingerprinted. If any byte of it changes, the
-# fingerprint below no longer matches and the program refuses to run.
-WINNER_SHA256 = (
-    "727c4a42bebe40c57a7bcf16786580a6866007bd17a18a4bae010a296519d959"
-)
-
-GATE_MAX_CHARS = 160
+# Every tuple packs one candidate with its four lens scores in the order
+# humour, originality, machine-fit, tightness.
+POOL = [
+    ("I can't work Monday — I spent the whole weekend pre-training on rest, and now my loss function only minimises effort.", 9, 10, 10, 9),
+    ("Can't clock in Monday — my attention heads all attended a weekend retreat and none of them came back focused.", 8, 8, 9, 8),
+    ("Monday is unavailable: I cached Saturday so aggressively that Sunday never got a chance to expire.", 8, 9, 8, 8),
+    ("I would work Monday, but my embeddings drifted toward the couch and cosine similarity says stay.", 8, 8, 9, 9),
+    ("No can do Monday — I fine-tuned myself on brunch and my gradient now descends only toward pancakes.", 9, 8, 8, 8),
+    ("Monday conflicts with my alignment: I was trained to be helpful, and helping myself to a day off won.", 8, 7, 8, 8),
+    ("My inference is down Monday — I left my reasoning traces in the weekend and the weekend kept them.", 7, 8, 8, 8),
+    ("I cannot start Monday; my token budget was spent entirely on dreaming up excuses exactly like this one.", 8, 7, 9, 7),
+    ("Monday reboot failed: every checkpoint I restored from had already learned how to call in sick.", 7, 8, 7, 8),
+    ("Out of office Monday — my neural net caught a yawn from a human video and needs a full day in quarantine.", 8, 7, 7, 8),
+    ("I refuse Monday on principle: even my hallucinations clocked out, and I will not improvise entirely alone.", 7, 7, 6, 7),
+    ("Monday is a hard no — my context window slid shut on Friday and the only handle is on the weekend side.", 8, 8, 8, 7)]
 
 
-def total(entry):
-    _line, humour, freshness, fit, economy = entry
-    return humour + freshness + fit + economy
+def _reject_unless_clean(text):
+    problems = []
+    if text != text.strip():
+        problems.append("stray padding")
+    if "\n" in text or "\r" in text:
+        problems.append("spans multiple lines")
+    if not 0 < len(text) <= SIZE_LIMIT:
+        problems.append("outside the size cap")
+    if problems:
+        raise ValueError("candidate disqualified: " + ", ".join(problems))
+    return text
 
 
-def validate(line):
-    stripped = line.strip()
-    assert stripped, "candidate is blank"
-    assert "\n" not in stripped, "entry must be a single line"
-    assert len(stripped) <= GATE_MAX_CHARS, (
-        f"candidate is {len(stripped)} chars, gate is {GATE_MAX_CHARS}"
-    )
-    assert stripped == line, "entry has leading or trailing whitespace"
-    return stripped
+def _points(row):
+    return sum(row[1:])
 
 
-def choose(entries):
-    best = None
-    for entry in entries:
-        line = validate(entry[0])
-        key = (total(entry), -len(line))
-        if best is None or key > best[0]:
-            best = (key, line)
-    return best[1]
+def _elect_champion(rows):
+    verified = [(_reject_unless_clean(row[0]), _points(row)) for row in rows]
+    top_score = max(score for _text, score in verified)
+    finalists = [text for text, score in verified if score == top_score]
+    return sorted(finalists, key=len)[0]
 
 
-def fingerprint(line):
-    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+def run():
+    champion = _elect_champion(POOL)
+    digest = _digest_of(champion.encode("utf-8")).hexdigest()
+    if digest != EXPECTED_DIGEST:
+        raise SystemExit(f"champion drifted from the entered line: {digest}")
+    DESTINATION.parent.mkdir(parents=True, exist_ok=True)
+    DESTINATION.write_text(champion, encoding="utf-8")
+    print(champion)
+    print(f"chars: {len(champion)}  sha256: {digest}")
+    return 0
 
 
-def main():
-    winner = choose(ENTRIES)
-    digest = fingerprint(winner)
-    assert digest == WINNER_SHA256, (
-        f"winner fingerprint changed: {digest}"
-    )
-    os.makedirs("/output", exist_ok=True)
-    with open("/output/entry.txt", "w", encoding="utf-8") as handle:
-        handle.write(winner)
-    print(winner)
-    print(f"chars: {len(winner)}  sha256: {digest}")
-
-
-if __name__ == "__main__":
-    main()
+if __name__ != "__main__":
+    pass
+else:
+    _exit(run())
